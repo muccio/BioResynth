@@ -1,0 +1,76 @@
+name: Build & Release BioResynth
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (macOS Universal)
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+
+      - name: Build (VST3, AU, Standalone)
+        run: cmake --build build --config Release --parallel
+
+      - name: Package macOS Universal Artifacts
+        run: |
+          mkdir -p dist/macOS
+          cp -R build/BioResynth_artefacts/Release/VST3/BioResynth.vst3 dist/macOS/
+          cp -R build/BioResynth_artefacts/Release/AU/BioResynth.component dist/macOS/
+          cp -R build/BioResynth_artefacts/Release/Standalone/BioResynth.app dist/macOS/
+          cd dist/macOS && zip -r ../BioResynth-macOS-Universal.zip BioResynth.vst3 BioResynth.component BioResynth.app
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioResynth-macOS-Universal
+          path: dist/BioResynth-macOS-Universal.zip
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Configure CMake (Windows x64)
+        run: cmake -B build -A x64
+
+      - name: Build (VST3, Standalone)
+        run: cmake --build build --config Release --parallel
+
+      - name: Package Windows x64 Artifacts
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/Windows | Out-Null
+          Copy-Item -Recurse -Force build/BioResynth_artefacts/Release/VST3/BioResynth.vst3 dist/Windows/
+          Copy-Item -Force build/BioResynth_artefacts/Release/Standalone/BioResynth.exe dist/Windows/
+          Compress-Archive -Path dist/Windows/* -DestinationPath dist/BioResynth-Windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BioResynth-Windows-x64
+          path: dist/BioResynth-Windows-x64.zip
+
+  release:
+    needs: [ build-macos, build-windows ]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/BioResynth-macOS-Universal/BioResynth-macOS-Universal.zip
+            artifacts/BioResynth-Windows-x64/BioResynth-Windows-x64.zip
+          generate_release_notes: true

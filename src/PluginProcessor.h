@@ -8,6 +8,7 @@
 #include <vector>
 
 class BioResynthAudioProcessor : public juce::AudioProcessor,
+                                 public juce::VST3ClientExtensions,
                                  private juce::AsyncUpdater
 {
 public:
@@ -37,7 +38,11 @@ public:
     void getStateInformation(juce::MemoryBlock& destData) override;
     void setStateInformation(const void* data, int sizeInBytes) override;
 
+    juce::VST3ClientExtensions* getVST3ClientExtensions() override { return this; }
+    bool getPluginHasMainInput() const override { return false; }
+
     juce::AudioProcessorValueTreeState& getAPVTS() noexcept { return apvts; }
+    juce::MidiKeyboardState& getKeyboardState() noexcept { return keyboardState; }
     const bio::AnalysisPresetBuffer& getPresetBuffer() const noexcept { return presetBuffer; }
 
     void loadAudioFile(const juce::File& file);
@@ -48,6 +53,8 @@ public:
     bool isAnalyzing() const noexcept { return analyzer.isBusy(); }
     bool isCapturing() const noexcept { return captureArmed.load(std::memory_order_acquire); }
     float getCaptureProgress() const noexcept;
+    float getOutputPeak() const noexcept { return engine.getOutputPeak(); }
+    int getLastActiveMidiNote() const noexcept { return engine.getLastActiveMidiNote(); }
     juce::String getStatusText() const;
 
     static juce::AudioProcessorValueTreeState::ParameterLayout createParameterLayout();
@@ -57,6 +64,7 @@ private:
     void setStatusText(const juce::String& text);
 
     juce::AudioProcessorValueTreeState apvts;
+    juce::MidiKeyboardState keyboardState;
     bio::AnalysisPresetBuffer presetBuffer;
     bio::AudioAnalyzer analyzer;
     bio::BioSynthEngine engine;
@@ -82,7 +90,7 @@ private:
     std::atomic<bool> captureReady{ false };
 
     mutable juce::CriticalSection statusLock;
-    juce::String statusText{ "Ready (Default Frog/Insect Preset)" };
+    juce::String statusText{ "Ready (Play C3 for 1:1 Reference)" };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(BioResynthAudioProcessor)
 };

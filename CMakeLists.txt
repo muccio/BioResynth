@@ -4,7 +4,7 @@ if(APPLE AND NOT DEFINED CMAKE_OSX_ARCHITECTURES)
     set(CMAKE_OSX_ARCHITECTURES "arm64;x86_64" CACHE STRING "Build architectures for macOS" FORCE)
 endif()
 
-project(BioResynth VERSION 0.1.0 LANGUAGES C CXX)
+project(BioResynth VERSION 0.2.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -30,7 +30,7 @@ juce_add_plugin(BioResynth
     NEEDS_MIDI_INPUT TRUE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
-    EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    EDITOR_WANTS_KEYBOARD_FOCUS TRUE
     COPY_PLUGIN_AFTER_BUILD FALSE
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "BioResynth captures 3-second audio samples for bioacoustic resynthesis."
@@ -51,6 +51,21 @@ target_sources(BioResynth
         src/PluginEditor.h
         src/PluginEditor.cpp
 )
+
+if(TARGET BioResynth_Standalone)
+    target_compile_definitions(BioResynth_Standalone
+        PRIVATE
+            JUCE_USE_CUSTOM_PLUGIN_STANDALONE_APP=1
+    )
+    target_sources(BioResynth_Standalone
+        PRIVATE
+            src/StandaloneApp.cpp
+    )
+    target_link_libraries(BioResynth_Standalone
+        PRIVATE
+            juce::juce_audio_utils
+    )
+endif()
 
 target_compile_definitions(BioResynth
     PUBLIC

@@ -216,8 +216,10 @@ void AudioAnalyzer::run()
         auto& dst = presetBuffer.getInactiveForWrite();
         dst = AnalysisPreset::makeDefault();
         runPipeline(mono, sr, dst);
+        dst.sanitize();
+        const float rootHz = dst.baseFreqHz;
         presetBuffer.publish();
-        status = "Analyzed: " + label;
+        status = "Ready (C3 = " + juce::String(rootHz, 1) + " Hz) - " + label;
     }
 
     busy.store(false, std::memory_order_release);

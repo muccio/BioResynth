@@ -17,16 +17,16 @@ struct AnalysisPreset
     static constexpr int kPulseTableSize = 256;
     static constexpr int kMacroCurveSize = 128;
 
-    float baseFreqHz = 285.0f;
+    float baseFreqHz = 261.625565f;
     std::array<float, kNumHarmonics> harmonicAmps{};
-    float subAmDepth = 0.28f;
-    float pulseRateHz = 38.0f;
+    float subAmDepth = 0.25f;
+    float pulseRateHz = 36.0f;
     std::array<std::array<float, kPulseTableSize>, 2> pulseAmpTable{};
     std::array<float, kPulseTableSize> pulseFreqTable{};
     std::array<float, kMacroCurveSize> macroAmpCurve{};
     std::array<float, kMacroCurveSize> macroPitchCurve{};
-    float macroDurationSec = 0.65f;
-    float noiseMix = 0.18f;
+    float macroDurationSec = 0.75f;
+    float noiseMix = 0.16f;
     float noiseSlopeDb = -4.5f;
     std::array<float, 3> formantHz{ 720.0f, 1680.0f, 3250.0f };
     float onsetDensityHz = 2.4f;
@@ -41,17 +41,18 @@ struct AnalysisPreset
         for (int i = 0; i < kNumHarmonics; ++i)
             p.harmonicAmps[static_cast<size_t>(i)] = harmonics[i];
 
+        constexpr float pi = 3.14159265358979323846f;
         constexpr float twoPi = 6.28318530717958647692f;
         for (int i = 0; i < kPulseTableSize; ++i)
         {
             const float x = static_cast<float>(i) / static_cast<float>(kPulseTableSize);
-            const float narrow = std::pow(std::sin(x * 3.14159265358979323846f), 4.0f)
-                               * std::exp(-2.8f * std::max(0.0f, x - 0.15f));
-            const float wide = std::pow(std::sin(x * 3.14159265358979323846f), 1.35f);
+            const float narrow = std::pow(std::sin(x * pi), 3.2f)
+                               * std::exp(-2.2f * std::max(0.0f, x - 0.18f));
+            const float wide = std::pow(std::sin(x * pi), 1.25f);
             p.pulseAmpTable[0][static_cast<size_t>(i)] = narrow;
             p.pulseAmpTable[1][static_cast<size_t>(i)] = wide;
-            p.pulseFreqTable[static_cast<size_t>(i)] = 0.08f * std::sin(twoPi * x)
-                                                     + 0.04f * (1.0f - 2.0f * x);
+            p.pulseFreqTable[static_cast<size_t>(i)] = 0.06f * std::sin(twoPi * x)
+                                                     + 0.03f * (1.0f - 2.0f * x);
         }
 
         auto normalize = [](std::array<float, kPulseTableSize>& arr)
@@ -68,19 +69,83 @@ struct AnalysisPreset
         for (int i = 0; i < kMacroCurveSize; ++i)
         {
             const float x = static_cast<float>(i) / static_cast<float>(kMacroCurveSize - 1);
-            const float env = std::pow(std::sin(x * 3.14159265358979323846f), 0.75f)
-                            * (0.72f + 0.28f * std::sin(x * 3.14159265358979323846f * 3.0f));
+            const float env = std::pow(std::sin(x * pi), 0.65f)
+                            * (0.75f + 0.25f * std::sin(x * pi * 3.0f));
             p.macroAmpCurve[static_cast<size_t>(i)] = std::clamp(env, 0.0f, 1.0f);
-            p.macroPitchCurve[static_cast<size_t>(i)] = 0.09f * std::sin(x * 3.14159265358979323846f)
-                                                      - 0.06f * x;
+            p.macroPitchCurve[static_cast<size_t>(i)] = 0.07f * std::sin(x * pi) - 0.04f * x;
         }
         return p;
+    }
+
+    void sanitize() noexcept
+    {
+        const auto fallback = makeDefault();
+        auto cleanFloat = [](float v, float lo, float hi, float defVal) noexcept
+        {
+            return std::isfinite(v) ? std::clamp(v, lo, hi) : defVal;
+        };
+
+        baseFreqHz = cleanFloat(baseFreqHz, 40.0f, 3500.0f, fallback.baseFreqHz);
+        subAmDepth = cleanFloat(subAmDepth, 0.0f, 1.0f, fallback.subAmDepth);
+        pulseRateHz = cleanFloat(pulseRateHz, 4.0f, 260.0f, fallback.pulseRateHz);
+        macroDurationSec = cleanFloat(macroDurationSec, 0.12f, 6.0f, fallback.macroDurationSec);
+        noiseMix = cleanFloat(noiseMix, 0.0f, 0.85f, fallback.noiseMix);
+        noiseSlopeDb = cleanFloat(noiseSlopeDb, -12.0f, 6.0f, fallback.noiseSlopeDb);
+        onsetDensityHz = cleanFloat(onsetDensityHz, 0.25f, 20.0f, fallback.onsetDensityHz);
+
+        for (size_t i = 0; i < 3; ++i)
+            formantHz[i] = cleanFloat(formantHz[i], 200.0f, 8000.0f, fallback.formantHz[i]);
+
+        float maxH = 0.0f;
+        for (float& h : harmonicAmps)
+        {
+            h = cleanFloat(h, 0.0f, 1.0f, 0.0f);
+            maxH = std::max(maxH, h);
+        }
+        if (maxH < 0.1f)
+            harmonicAmps = fallback.harmonicAmps;
+        else
+            for (float& h : harmonicAmps)
+                h /= maxH;
+
+        for (size_t tbl = 0; tbl < 2; ++tbl)
+        {
+            float maxP = 0.0f;
+            for (float& v : pulseAmpTable[tbl])
+            {
+                v = cleanFloat(v, 0.0f, 1.0f, 0.0f);
+                maxP = std::max(maxP, v);
+            }
+            if (maxP < 0.1f)
+                pulseAmpTable[tbl] = fallback.pulseAmpTable[tbl];
+            else
+                for (float& v : pulseAmpTable[tbl])
+                    v /= maxP;
+        }
+
+        for (float& f : pulseFreqTable)
+            f = cleanFloat(f, -0.5f, 0.5f, 0.0f);
+
+        float maxM = 0.0f;
+        for (float& m : macroAmpCurve)
+        {
+            m = cleanFloat(m, 0.0f, 1.0f, 0.0f);
+            maxM = std::max(maxM, m);
+        }
+        if (maxM < 0.1f)
+            macroAmpCurve = fallback.macroAmpCurve;
+        else
+            for (float& m : macroAmpCurve)
+                m /= maxM;
+
+        for (float& mp : macroPitchCurve)
+            mp = cleanFloat(mp, -0.5f, 0.5f, 0.0f);
     }
 
     std::unique_ptr<juce::XmlElement> toXml() const
     {
         auto xml = std::make_unique<juce::XmlElement>("BioAnalysisPreset");
-        xml->setAttribute("version", 1);
+        xml->setAttribute("version", 2);
         juce::MemoryBlock block(this, sizeof(AnalysisPreset));
         xml->setAttribute("blob", block.toBase64Encoding());
         return xml;
@@ -90,6 +155,8 @@ struct AnalysisPreset
     {
         if (!xml.hasTagName("BioAnalysisPreset"))
             return false;
+        if (xml.getIntAttribute("version", 0) < 2)
+            return false;
         const auto encoded = xml.getStringAttribute("blob");
         if (encoded.isEmpty())
             return false;
@@ -97,7 +164,8 @@ struct AnalysisPreset
         if (!block.fromBase64Encoding(encoded) || block.getSize() != sizeof(AnalysisPreset))
             return false;
         std::memcpy(&out, block.getData(), sizeof(AnalysisPreset));
-        return std::isfinite(out.baseFreqHz) && out.baseFreqHz > 10.0f;
+        out.sanitize();
+        return true;
     }
 };
 

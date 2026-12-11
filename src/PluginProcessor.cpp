@@ -3,7 +3,7 @@
 
 BioResynthAudioProcessor::BioResynthAudioProcessor()
     : AudioProcessor(BusesProperties()
-                         .withInput("Input", juce::AudioChannelSet::stereo(), true)
+                         .withInput("Sidechain", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true)),
       apvts(*this, nullptr, "PARAMETERS", createParameterLayout()),
       analyzer(presetBuffer)
@@ -53,14 +53,14 @@ juce::AudioProcessorValueTreeState::ParameterLayout BioResynthAudioProcessor::cr
     addNorm("reverbMix", "Reverb Mix", 0.22f);
 
     params.push_back(std::make_unique<juce::AudioParameterBool>(
-        juce::ParameterID{ "autoTrigger", 1 }, "Auto Trigger", true));
+        juce::ParameterID{ "autoTrigger", 1 }, "Auto Trigger", false));
 
     addNorm("chance", "Chance", 0.65f);
     addNorm("pulseFmDepth", "Pulse FM Depth", 0.35f);
 
     params.push_back(std::make_unique<juce::AudioParameterFloat>(
         juce::ParameterID{ "outputGainDb", 1 }, "Output Gain",
-        juce::NormalisableRange<float>(-24.0f, 6.0f, 0.1f), -3.0f));
+        juce::NormalisableRange<float>(-24.0f, 12.0f, 0.1f), 0.0f));
 
     return { params.begin(), params.end() };
 }
@@ -74,11 +74,13 @@ void BioResynthAudioProcessor::prepareToPlay(double sampleRate, int samplesPerBl
     captureArmed.store(false, std::memory_order_release);
     captureReady.store(false, std::memory_order_release);
 
+    keyboardState.reset();
     engine.prepare(currentSampleRate, samplesPerBlock);
 }
 
 void BioResynthAudioProcessor::releaseResources()
 {
+    keyboardState.reset();
 }
 
 bool BioResynthAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -103,19 +105,21 @@ void BioResynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
     const int numSamples = buffer.getNumSamples();
     const int totalIn = getTotalNumInputChannels();
     const int totalOut = getTotalNumOutputChannels();
+    const int bufCh = buffer.getNumChannels();
 
-    // Capture 3s mono input before overwriting output buffer
-    if (captureArmed.load(std::memory_order_acquire) && totalIn > 0 && !captureBuffer.empty())
+    // Capture 3s mono input before clearing output buffer
+    if (captureArmed.load(std::memory_order_acquire) && totalIn > 0 && bufCh > 0 && !captureBuffer.empty())
     {
         int written = captureWritten.load(std::memory_order_relaxed);
         const int remaining = std::max(0, captureTargetSamples - written);
         const int toCopy = std::min(numSamples, remaining);
-        const float invIn = 1.0f / static_cast<float>(totalIn);
+        const int inCh = std::min(totalIn, bufCh);
+        const float invIn = 1.0f / static_cast<float>(std::max(1, inCh));
 
         for (int i = 0; i < toCopy; ++i)
         {
             float mono = 0.0f;
-            for (int ch = 0; ch < totalIn; ++ch)
+            for (int ch = 0; ch < inCh; ++ch)
                 mono += buffer.getReadPointer(ch)[i];
             captureBuffer[static_cast<size_t>(written + i)] = mono * invIn;
         }
@@ -131,8 +135,12 @@ void BioResynthAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer, ju
         }
     }
 
-    for (int ch = 0; ch < totalOut; ++ch)
-        buffer.clear(ch, 0, numSamples);
+    for (int ch = 0; ch < std::max(totalOut, bufCh); ++ch)
+        if (ch < bufCh)
+            buffer.clear(ch, 0, numSamples);
+
+    // Merge UI / computer-keyboard notes with incoming DAW / hardware MIDI notes
+    keyboardState.processNextMidiBuffer(midiMessages, 0, numSamples, true);
 
     bio::SynthParams params;
     params.bodySize = pBodySize->load(std::memory_order_relaxed);
@@ -158,7 +166,7 @@ void BioResynthAudioProcessor::handleAsyncUpdate()
         setStatusText("Analyzing 3s capture...");
         std::vector<float> copy(captureBuffer.begin(),
                                 captureBuffer.begin() + std::min<size_t>(captureBuffer.size(), static_cast<size_t>(captureTargetSamples)));
-        analyzer.analyzeBuffer(std::move(copy), currentSampleRate, "3s Input Capture");
+        analyzer.analyzeBuffer(std::move(copy), currentSampleRate, "3s Capture");
     }
 }
 
@@ -189,7 +197,7 @@ void BioResynthAudioProcessor::toggleCapture()
     }
     if (getTotalNumInputChannels() <= 0)
     {
-        setStatusText("No audio input bus connected (route sidechain or use Load File)");
+        setStatusText("No audio input/sidechain active (enable Sidechain or use Load File)");
         return;
     }
     captureWritten.store(0, std::memory_order_release);
@@ -228,6 +236,7 @@ void BioResynthAudioProcessor::getStateInformation(juce::MemoryBlock& destData)
 {
     auto state = apvts.copyState();
     auto root = std::make_unique<juce::XmlElement>("BioResynthState");
+    root->setAttribute("stateVersion", 2);
     if (auto paramsXml = state.createXml())
         root->addChildElement(paramsXml.release());
     if (auto presetXml = presetBuffer.getActive().toXml())
@@ -239,6 +248,9 @@ void BioResynthAudioProcessor::setStateInformation(const void* data, int sizeInB
 {
     if (auto root = getXmlFromBinary(data, sizeInBytes))
     {
+        if (root->getIntAttribute("stateVersion", 1) < 2)
+            return;
+
         if (auto* paramsXml = root->getChildByName(apvts.state.getType()))
             apvts.replaceState(juce::ValueTree::fromXml(*paramsXml));
 
@@ -249,7 +261,7 @@ void BioResynthAudioProcessor::setStateInformation(const void* data, int sizeInB
             {
                 presetBuffer.getInactiveForWrite() = loaded;
                 presetBuffer.publish();
-                setStatusText("Restored saved bioacoustic preset");
+                setStatusText("Ready (C3 = " + juce::String(loaded.baseFreqHz, 1) + " Hz)");
             }
         }
     }

@@ -13,10 +13,12 @@ const juce::Colour kTextBright  = juce::Colour::fromRGB(226, 238, 240);
 
 BioResynthAudioProcessorEditor::BioResynthAudioProcessorEditor(BioResynthAudioProcessor& p)
     : AudioProcessorEditor(&p),
-      processor(p)
+      processor(p),
+      midiKeyboard(p.getKeyboardState(), juce::MidiKeyboardComponent::horizontalKeyboard)
 {
-    setSize(860, 500);
+    setSize(860, 565);
     setResizable(false, false);
+    setWantsKeyboardFocus(true);
 
     auto& lf = getLookAndFeel();
     lf.setColour(juce::Slider::rotarySliderFillColourId, kAccentTeal);
@@ -37,14 +39,15 @@ BioResynthAudioProcessorEditor::BioResynthAudioProcessorEditor(BioResynthAudioPr
     {
         processor.toggleCapture();
         statusLabel.setText(processor.getStatusText(), juce::dontSendNotification);
-        ensurePolling();
         repaint();
     };
 
     addAndMakeVisible(playBtn);
+    playBtn.setColour(juce::TextButton::buttonColourId, juce::Colour::fromRGB(28, 68, 62));
     playBtn.onClick = [this]()
     {
         processor.triggerTestNote();
+        midiKeyboard.grabKeyboardFocus();
     };
 
     addAndMakeVisible(autoMidiBtn);
@@ -58,6 +61,20 @@ BioResynthAudioProcessorEditor::BioResynthAudioProcessorEditor(BioResynthAudioPr
 
     addAndMakeVisible(loadIrBtn);
     loadIrBtn.onClick = [this]() { openAudioFileChooser(true); };
+
+    // Configure 5-octave keyboard (C1..C6, MIDI 36..96) with C3 = MIDI 60 as Middle C & QWERTY 'A' key = C3
+    midiKeyboard.setAvailableRange(36, 96);
+    midiKeyboard.setOctaveForMiddleC(3);
+    midiKeyboard.setKeyPressBaseOctave(5);
+    midiKeyboard.setKeyWidth(22.5f);
+    midiKeyboard.setScrollButtonsVisible(false);
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::whiteNoteColourId, juce::Colour::fromRGB(205, 218, 222));
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::blackNoteColourId, juce::Colour::fromRGB(24, 32, 37));
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::keySeparatorLineColourId, juce::Colour::fromRGB(54, 70, 78));
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::mouseOverKeyOverlayColourId, kAccentTeal.withAlpha(0.35f));
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::keyDownOverlayColourId, kAccentTeal.withAlpha(0.85f));
+    midiKeyboard.setColour(juce::MidiKeyboardComponent::textLabelColourId, juce::Colour::fromRGB(30, 42, 48));
+    addAndMakeVisible(midiKeyboard);
 
     struct ParamSpec { const char* id; const char* title; };
     constexpr ParamSpec kMacros[8] = {
@@ -116,19 +133,12 @@ BioResynthAudioProcessorEditor::BioResynthAudioProcessorEditor(BioResynthAudioPr
     }
 
     lastGeneration = processor.getPresetBuffer().getGeneration();
-    if (processor.isAnalyzing() || processor.isCapturing())
-        startTimerHz(20);
+    startTimerHz(20);
 }
 
 BioResynthAudioProcessorEditor::~BioResynthAudioProcessorEditor()
 {
     stopTimer();
-}
-
-void BioResynthAudioProcessorEditor::ensurePolling()
-{
-    if (!isTimerRunning())
-        startTimerHz(20);
 }
 
 void BioResynthAudioProcessorEditor::openAudioFileChooser(bool isIr)
@@ -149,7 +159,6 @@ void BioResynthAudioProcessorEditor::openAudioFileChooser(bool isIr)
                                      else
                                      {
                                          processor.loadAudioFile(file);
-                                         ensurePolling();
                                      }
                                  }
                              });
@@ -182,16 +191,12 @@ void BioResynthAudioProcessorEditor::filesDropped(const juce::StringArray& files
 {
     dragHover = false;
     if (!files.isEmpty())
-    {
         processor.loadAudioFile(juce::File(files[0]));
-        ensurePolling();
-    }
     repaint();
 }
 
 void BioResynthAudioProcessorEditor::timerCallback()
 {
-    const bool busy = processor.isAnalyzing() || processor.isCapturing();
     const uint32_t gen = processor.getPresetBuffer().getGeneration();
 
     if (processor.isCapturing())
@@ -202,18 +207,25 @@ void BioResynthAudioProcessorEditor::timerCallback()
     }
     else
     {
-        captureBtn.setButtonText("Capture 3s");
-        statusLabel.setText(processor.getStatusText(), juce::dontSendNotification);
+        if (captureBtn.getButtonText() != "Capture 3s")
+            captureBtn.setButtonText("Capture 3s");
+        const auto currentStatus = processor.getStatusText();
+        if (statusLabel.getText() != currentStatus)
+            statusLabel.setText(currentStatus, juce::dontSendNotification);
     }
 
-    if (gen != lastGeneration || busy)
+    if (gen != lastGeneration)
     {
         lastGeneration = gen;
         repaint(displayBounds);
     }
 
-    if (!busy)
-        stopTimer();
+    const float newPeak = std::clamp(processor.getOutputPeak(), 0.0f, 1.0f);
+    if (std::abs(newPeak - displayedPeak) > 0.005f)
+    {
+        displayedPeak = newPeak;
+        repaint(meterBounds);
+    }
 }
 
 void BioResynthAudioProcessorEditor::paint(juce::Graphics& g)
@@ -225,6 +237,17 @@ void BioResynthAudioProcessorEditor::paint(juce::Graphics& g)
     g.setColour(kPanelDark);
     g.fillRoundedRectangle(topBar.toFloat(), 6.0f);
 
+    // Output level meter pill in top bar
+    g.setColour(juce::Colour::fromRGB(14, 19, 22));
+    g.fillRoundedRectangle(meterBounds.toFloat(), 4.0f);
+    if (displayedPeak > 0.002f)
+    {
+        auto fill = meterBounds.reduced(2, 2);
+        fill.setWidth(static_cast<int>(std::round(static_cast<float>(fill.getWidth()) * std::sqrt(displayedPeak))));
+        g.setColour(kAccentTeal);
+        g.fillRoundedRectangle(fill.toFloat(), 3.0f);
+    }
+
     // Middle display panel
     g.setColour(kPanelDark);
     g.fillRoundedRectangle(displayBounds.toFloat(), 8.0f);
@@ -235,25 +258,25 @@ void BioResynthAudioProcessorEditor::paint(juce::Graphics& g)
     auto inner = displayBounds.reduced(14, 10);
 
     // Readout strip
-    auto readoutRow = inner.removeFromTop(24);
-    g.setFont(juce::FontOptions(13.0f));
+    auto readoutRow = inner.removeFromTop(22);
+    g.setFont(juce::FontOptions(12.5f));
     g.setColour(kTextBright);
     const juce::String readout =
-        "f0: " + juce::String(preset.baseFreqHz, 1) + " Hz   |   "
+        "Root C3 = " + juce::String(preset.baseFreqHz, 1) + " Hz   |   "
         "Pulse: " + juce::String(preset.pulseRateHz, 1) + " Hz   |   "
         "Sub-AM: " + juce::String(preset.subAmDepth * 100.0f, 0) + "%   |   "
-        "Noise Slope: " + juce::String(preset.noiseSlopeDb, 1) + " dB/oct";
+        "Slope: " + juce::String(preset.noiseSlopeDb, 1) + " dB/oct";
     g.drawText(readout, readoutRow, juce::Justification::centredLeft);
 
     g.setColour(kTextMuted);
-    g.drawText("Drop WAV/AIFF/FLAC here", readoutRow, juce::Justification::centredRight);
+    g.drawText("Drop WAV/AIFF/FLAC | MIDI & Keys A-K (C3*)", readoutRow, juce::Justification::centredRight);
 
     inner.removeFromTop(6);
     auto leftPane = inner.removeFromLeft(inner.getWidth() / 2 - 8);
     inner.removeFromLeft(16);
     auto rightPane = inner;
 
-    // Left pane: Hilbert Pulse Shape (frame 0 narrow + frame 1 wide)
+    // Left pane: Hilbert Pulse Shape
     g.setColour(juce::Colour::fromRGB(16, 22, 26));
     g.fillRoundedRectangle(leftPane.toFloat(), 5.0f);
     g.setColour(kTextMuted);
@@ -298,10 +321,14 @@ void BioResynthAudioProcessorEditor::paint(juce::Graphics& g)
         g.fillRoundedRectangle(bx, by, std::max(4.0f, slotW - 5.0f), bh, 2.0f);
     }
 
-    // Bottom panel background
-    auto bottomPanel = getLocalBounds().withTop(displayBounds.getBottom() + 8).reduced(10, 6);
+    // Controls panel background
+    auto controlsPanel = juce::Rectangle<int>(10, displayBounds.getBottom() + 6, getWidth() - 20, keyboardPanelBounds.getY() - displayBounds.getBottom() - 12);
     g.setColour(kPanelDark);
-    g.fillRoundedRectangle(bottomPanel.toFloat(), 8.0f);
+    g.fillRoundedRectangle(controlsPanel.toFloat(), 8.0f);
+
+    // Keyboard panel background
+    g.setColour(kPanelDark);
+    g.fillRoundedRectangle(keyboardPanelBounds.toFloat(), 8.0f);
 }
 
 void BioResynthAudioProcessorEditor::resized()
@@ -310,23 +337,29 @@ void BioResynthAudioProcessorEditor::resized()
 
     // Top bar
     auto topBar = area.removeFromTop(48).reduced(18, 11);
+    auto rightTop = topBar.removeFromRight(170);
+    autoMidiBtn.setBounds(rightTop.removeFromRight(92));
+    rightTop.removeFromRight(8);
+    meterBounds = rightTop.reduced(0, 6);
+
     juce::FlexBox topFlex;
     topFlex.alignItems = juce::FlexBox::AlignItems::center;
-    topFlex.items.add(juce::FlexItem(loadFileBtn).withWidth(86.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(captureBtn).withWidth(92.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(playBtn).withWidth(62.0f).withHeight(26.0f).withMargin({ 0, 12, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(statusLabel).withFlex(1.0f).withHeight(26.0f).withMargin({ 0, 12, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(autoMidiBtn).withWidth(96.0f).withHeight(26.0f));
+    topFlex.items.add(juce::FlexItem(loadFileBtn).withWidth(84.0f).withHeight(26.0f).withMargin({ 0, 6, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(captureBtn).withWidth(90.0f).withHeight(26.0f).withMargin({ 0, 6, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(playBtn).withWidth(70.0f).withHeight(26.0f).withMargin({ 0, 10, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(statusLabel).withFlex(1.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
     topFlex.performLayout(topBar);
 
     // Middle display
-    displayBounds = area.removeFromTop(214).reduced(10, 4);
+    displayBounds = area.removeFromTop(200).reduced(10, 4);
 
-    // Bottom panel: 8 macros + 4 secondary slots
-    auto bottom = area.reduced(18, 12);
-    auto macroArea = bottom.removeFromTop(148);
+    // Bottom keyboard strip
+    keyboardPanelBounds = area.removeFromBottom(74).reduced(10, 4);
+    midiKeyboard.setBounds(keyboardPanelBounds.reduced(8, 6));
 
-    // Layout 8 macro knobs cleanly
+    // Middle-bottom panel: 8 macro knobs + 4 secondary slots
+    auto bottom = area.reduced(18, 10);
+    auto macroArea = bottom.removeFromTop(144);
     const int colW = macroArea.getWidth() / 8;
     for (int i = 0; i < 8; ++i)
     {
@@ -335,8 +368,8 @@ void BioResynthAudioProcessorEditor::resized()
         macroKnobs[static_cast<size_t>(i)].slider.setBounds(cell);
     }
 
-    bottom.removeFromTop(8);
-    auto secArea = bottom.removeFromTop(44);
+    bottom.removeFromTop(6);
+    auto secArea = bottom.removeFromTop(42);
     const int secW = secArea.getWidth() / 4;
     for (int i = 0; i < 3; ++i)
     {
@@ -344,6 +377,6 @@ void BioResynthAudioProcessorEditor::resized()
         secondarySliders[static_cast<size_t>(i)].label.setBounds(cell.removeFromTop(16));
         secondarySliders[static_cast<size_t>(i)].slider.setBounds(cell);
     }
-    auto irCell = secArea.withX(secArea.getX() + 3 * secW).withWidth(secW).reduced(14, 8);
+    auto irCell = secArea.withX(secArea.getX() + 3 * secW).withWidth(secW).reduced(14, 7);
     loadIrBtn.setBounds(irCell);
 }

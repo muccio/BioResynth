@@ -36,8 +36,15 @@ BioResynthAudioProcessorEditor::BioResynthAudioProcessorEditor(BioResynthAudioPr
     captureBtn.onClick = [this]()
     {
         processor.toggleCapture();
+        statusLabel.setText(processor.getStatusText(), juce::dontSendNotification);
         ensurePolling();
         repaint();
+    };
+
+    addAndMakeVisible(playBtn);
+    playBtn.onClick = [this]()
+    {
+        processor.triggerTestNote();
     };
 
     addAndMakeVisible(autoMidiBtn);
@@ -305,10 +312,11 @@ void BioResynthAudioProcessorEditor::resized()
     auto topBar = area.removeFromTop(48).reduced(18, 11);
     juce::FlexBox topFlex;
     topFlex.alignItems = juce::FlexBox::AlignItems::center;
-    topFlex.items.add(juce::FlexItem(loadFileBtn).withWidth(94.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(captureBtn).withWidth(94.0f).withHeight(26.0f).withMargin({ 0, 12, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(loadFileBtn).withWidth(86.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(captureBtn).withWidth(92.0f).withHeight(26.0f).withMargin({ 0, 8, 0, 0 }));
+    topFlex.items.add(juce::FlexItem(playBtn).withWidth(62.0f).withHeight(26.0f).withMargin({ 0, 12, 0, 0 }));
     topFlex.items.add(juce::FlexItem(statusLabel).withFlex(1.0f).withHeight(26.0f).withMargin({ 0, 12, 0, 0 }));
-    topFlex.items.add(juce::FlexItem(autoMidiBtn).withWidth(104.0f).withHeight(26.0f));
+    topFlex.items.add(juce::FlexItem(autoMidiBtn).withWidth(96.0f).withHeight(26.0f));
     topFlex.performLayout(topBar);
 
     // Middle display

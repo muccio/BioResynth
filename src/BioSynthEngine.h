@@ -101,6 +101,11 @@ public:
         }
     }
 
+    void triggerTestNote() noexcept
+    {
+        testTriggerPending.store(true, std::memory_order_release);
+    }
+
     void process(juce::AudioBuffer<float>& buffer,
                  const juce::MidiBuffer& midi,
                  const AnalysisPresetBuffer& presetBuf,
@@ -119,10 +124,19 @@ public:
             cachedGeneration = gen;
         }
 
+        if (testTriggerPending.exchange(false, std::memory_order_acq_rel))
+        {
+            macroPhase = 0.0;
+            pulsePhase = 0.0;
+            midiFreqRatio = 1.0f;
+            smoothedGate = 1.0f;
+        }
+
         // Macro mappings
+        const float nyquistSafe = static_cast<float>(sampleRate) * 0.45f;
         const float bodyScale = std::pow(2.0f, 1.0f - 2.0f * params.bodySize); // large body -> lower pitch/rate
         const float tempScale = 0.55f + 1.45f * params.temperature;
-        const float baseF0 = std::clamp(preset.baseFreqHz * bodyScale, 35.0f, 4500.0f);
+        const float baseF0 = std::clamp(preset.baseFreqHz * bodyScale, 35.0f, std::min(4500.0f, nyquistSafe * 0.5f));
         const float basePulseHz = std::clamp(preset.pulseRateHz * std::sqrt(bodyScale) * tempScale, 3.0f, 320.0f);
         const float macroDur = std::clamp(preset.macroDurationSec / std::max(0.35f, bodyScale * 0.85f), 0.08f, 8.0f);
         const float macroIncBase = static_cast<float>(invSampleRate / static_cast<double>(macroDur));
@@ -133,12 +147,12 @@ public:
         const float jitterCoeff = static_cast<float>(1.0 - std::exp(-2.0 * 3.14159265358979323846 * 45.0 * invSampleRate));
         const float tiltAlpha = std::clamp(0.5f + (preset.noiseSlopeDb / 24.0f), 0.08f, 0.92f);
 
-        coreSvf.setCutoffFrequency(std::clamp(baseF0 * (3.5f + 8.0f * (1.0f - params.distance)), 250.0f, 16000.0f));
+        coreSvf.setCutoffFrequency(std::clamp(baseF0 * (3.5f + 8.0f * (1.0f - params.distance)), 250.0f, std::min(16000.0f, nyquistSafe)));
         for (int i = 0; i < 3; ++i)
             formantFilters[static_cast<size_t>(i)].setCutoffFrequency(
-                std::clamp(preset.formantHz[static_cast<size_t>(i)] * std::sqrt(bodyScale), 180.0f, 11000.0f));
+                std::clamp(preset.formantHz[static_cast<size_t>(i)] * std::sqrt(bodyScale), 180.0f, std::min(11000.0f, nyquistSafe)));
 
-        const float distCutoff = std::clamp(18000.0f * std::pow(0.06f, params.distance), 650.0f, 18000.0f);
+        const float distCutoff = std::clamp(18000.0f * std::pow(0.06f, params.distance), 650.0f, std::min(18000.0f, nyquistSafe));
         distanceLpL.setCutoffFrequency(distCutoff);
         distanceLpR.setCutoffFrequency(distCutoff);
 
@@ -309,9 +323,12 @@ public:
                     dropletActive = false;
             }
 
-            const float pulseGate = 0.15f + 0.85f * pulseAmp;
+            const float effectiveMacroAmp = midiGate
+                ? (0.35f + 0.65f * macroAmp)
+                : (macroPhase < 1.0 ? (0.12f + 0.88f * macroAmp) : 0.0f);
+            const float pulseGate = 0.2f + 0.8f * pulseAmp;
             const float monoVoice = ((tonal * (1.0f - 0.5f * effectiveNoiseMix) + formantNoise * effectiveNoiseMix)
-                                   * macroAmp * pulseGate * smoothedGate)
+                                   * effectiveMacroAmp * pulseGate * smoothedGate)
                                   + dropletSample;
 
             // 6-tap stacking chorus with Haas stereo spread
@@ -503,6 +520,7 @@ private:
     juce::dsp::Reverb reverb;
     juce::dsp::Convolution convolution;
     std::atomic<bool> irLoaded{ false };
+    std::atomic<bool> testTriggerPending{ false };
     juce::AudioBuffer<float> dryWetBuf;
 };
 

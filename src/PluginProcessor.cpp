@@ -187,10 +187,20 @@ void BioResynthAudioProcessor::toggleCapture()
         setStatusText("Capture cancelled");
         return;
     }
+    if (getTotalNumInputChannels() <= 0)
+    {
+        setStatusText("No audio input bus connected (route sidechain or use Load File)");
+        return;
+    }
     captureWritten.store(0, std::memory_order_release);
     captureReady.store(false, std::memory_order_release);
     captureArmed.store(true, std::memory_order_release);
     setStatusText("Capturing 3s audio input...");
+}
+
+void BioResynthAudioProcessor::triggerTestNote()
+{
+    engine.triggerTestNote();
 }
 
 float BioResynthAudioProcessor::getCaptureProgress() const noexcept

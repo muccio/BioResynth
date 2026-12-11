@@ -43,6 +43,7 @@ public:
     void loadAudioFile(const juce::File& file);
     void loadImpulseResponse(const juce::File& file);
     void toggleCapture();
+    void triggerTestNote();
 
     bool isAnalyzing() const noexcept { return analyzer.isBusy(); }
     bool isCapturing() const noexcept { return captureArmed.load(std::memory_order_acquire); }

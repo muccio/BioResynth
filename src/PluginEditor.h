@@ -32,7 +32,8 @@ private:
 
     juce::TextButton loadFileBtn{ "Load File" };
     juce::TextButton captureBtn{ "Capture 3s" };
-    juce::ToggleButton autoMidiBtn{ "Auto / MIDI" };
+    juce::TextButton playBtn{ "Play" };
+    juce::ToggleButton autoMidiBtn{ "Auto-Trig" };
     juce::Label statusLabel;
     juce::TextButton loadIrBtn{ "Load IR" };
 

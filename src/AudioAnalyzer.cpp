@@ -199,6 +199,18 @@ void AudioAnalyzer::run()
         status = "Audio too short";
     }
 
+    if (ok)
+    {
+        float rawPeak = 0.0f;
+        for (float s : mono)
+            rawPeak = std::max(rawPeak, std::abs(s));
+        if (rawPeak < 1.0e-4f)
+        {
+            ok = false;
+            status = "No audio signal detected (check input/sidechain)";
+        }
+    }
+
     if (ok && !threadShouldExit())
     {
         auto& dst = presetBuffer.getInactiveForWrite();
@@ -219,15 +231,30 @@ void AudioAnalyzer::run()
 
 void AudioAnalyzer::runPipeline(const std::vector<float>& mono, double sampleRate, AnalysisPreset& out)
 {
-    const int n = static_cast<int>(mono.size());
+    const int rawN = static_cast<int>(mono.size());
     float peak = 1.0e-6f;
     for (float s : mono)
         peak = std::max(peak, std::abs(s));
 
+    // Trim leading/trailing silence so playback starts immediately
+    const float thresh = peak * 0.05f;
+    int firstActive = 0;
+    while (firstActive < rawN && std::abs(mono[static_cast<size_t>(firstActive)]) < thresh)
+        ++firstActive;
+    int lastActive = rawN - 1;
+    while (lastActive > firstActive && std::abs(mono[static_cast<size_t>(lastActive)]) < thresh)
+        --lastActive;
+
+    const int pad = static_cast<int>(sampleRate * 0.01);
+    const int trimStart = std::max(0, firstActive - pad);
+    const int trimEnd = std::min(rawN, lastActive + pad + 1);
+    const int n = (trimEnd - trimStart >= 512) ? (trimEnd - trimStart) : rawN;
+    const int offset = (trimEnd - trimStart >= 512) ? trimStart : 0;
+
     std::vector<float> x(static_cast<size_t>(n));
     const float invPeak = 1.0f / peak;
     for (int i = 0; i < n; ++i)
-        x[static_cast<size_t>(i)] = mono[static_cast<size_t>(i)] * invPeak;
+        x[static_cast<size_t>(i)] = mono[static_cast<size_t>(offset + i)] * invPeak;
 
     out.macroDurationSec = std::clamp(static_cast<float>(n) / static_cast<float>(sampleRate), 0.12f, 6.0f);
 
